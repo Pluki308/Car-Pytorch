@@ -37,13 +37,16 @@ TaskHandle_t distanceTaskHandle;
 
 // Meet afstand in cm. Geeft -1 terug als er geen echo is (te ver / geen object)
 float readDistanceCm(int trigPin, int echoPin) {
+  // Clears the trigPin
   digitalWrite(trigPin, LOW);
   delayMicroseconds(2);
+  // Sets the trigPin on HIGH state for 10 micro seconds
   digitalWrite(trigPin, HIGH);
   delayMicroseconds(10);
   digitalWrite(trigPin, LOW);
-
+  // Reads the echoPin, returns the sound wave travel time in microseconds
   long duration = pulseIn(echoPin, HIGH, 30000); // timeout 30 ms (~5 m)
+  // Calculating the distance
   if (duration == 0) return -1;
   return duration * 0.0343f / 2.0f;
 }
