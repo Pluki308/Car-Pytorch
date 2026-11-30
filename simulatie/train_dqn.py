@@ -15,7 +15,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
-
+import glob
 from car_game import CarEnv
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -62,6 +62,20 @@ class ReplayBuffer:
         return len(self.buf)
 
 
+def _prune_models(keep=10):
+    """Verwijdert de oudste car_agent_*.pt bestanden zodat er max `keep` overblijven.
+    'best.pt' wordt nooit aangeraakt."""
+    files = glob.glob(os.path.join(MODEL_DIR, "car_agent_*.pt"))
+    if len(files) <= keep:
+        return
+    # oudste eerst (laagste mtime)
+    files.sort(key=os.path.getmtime)
+    for old in files[: len(files) - keep]:
+        try:
+            os.remove(old)
+            #print(f"  – oud model verwijderd: {os.path.basename(old)}")
+        except OSError as e:
+            print(f"  ! kon {old} niet verwijderen: {e}")
 # --------------------------------------------------------------------------- #
 # Opslaan van een record
 # --------------------------------------------------------------------------- #
@@ -76,11 +90,12 @@ def save_record(qnet, n_obs, n_actions, episode, reward, tag):
     }
     # 1) gearchiveerde kopie met episode + reward in de naam
     fname = f"car_agent_ep{episode:04d}_r{reward:.2f}.pt"
-    if episode%10==0:
-        torch.save(ckpt, os.path.join(MODEL_DIR, fname))
+    torch.save(ckpt, os.path.join(MODEL_DIR, fname))
     # 2) 'best.pt' altijd overschrijven met de huidige recordhouder
     torch.save(ckpt, os.path.join(MODEL_DIR, "best.pt"))
     print(f"  ★ nieuw record ({tag}): {reward:.2f}  ->  {MODEL_DIR}/{fname}")
+    _prune_models(10)
+    
 
 
 # --------------------------------------------------------------------------- #
@@ -96,11 +111,13 @@ def train(
     eps_end=0.05,
     eps_decay_steps=30_000,
     target_sync=500,
-    max_steps=2000,
+    max_steps=600,
+    max_steps_growth=1,     # <-- nieuw: per episode erbij
     avg_window=50,          # variant B: gemiddelde over laatste N eps
     use_avg_record=True,    # True = variant B, False = variant A
+
 ):
-    env = CarEnv(dt=0.05, max_steps=max_steps, terminate_on_collision=True)
+    env = CarEnv(dt=0.05, max_steps=max_steps, terminate_on_collision=True,random_walls=True)
     obs, _ = env.reset()
     n_obs, n_actions = len(obs), len(env.DISCRETE_ACTIONS)
 
@@ -117,6 +134,7 @@ def train(
     recent = deque(maxlen=avg_window)
 
     for ep in range(episodes):
+        env.max_steps = max_steps + ep * max_steps_growth
         obs, _ = env.reset()
         ep_reward, done = 0.0, False
         while not done:
@@ -149,7 +167,7 @@ def train(
 
             if global_step % target_sync == 0:
                 target.load_state_dict(qnet.state_dict())
-
+        recent.append(ep_reward / max(1, info["steps"]))
         # ---------------- record-check ----------------
         recent.append(ep_reward)
 

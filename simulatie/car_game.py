@@ -51,7 +51,7 @@ class CarConfig:
     sensor_forward_offset: float = 0.14   # sensoren zitten op de voorkant (lengte / 2)
     sensor_lateral_offset: float = 0.0    # + = rechts van het midden
     sensor_max_range: float = 2.0         # m (pas aan aan jouw echte sensor)
-    sensor_noise_std: float = 0.1         # m, ruis op de metingen (0 = geen)
+    sensor_noise_std: float = 0        # m, ruis op de metingen (0 = geen)
  
  
 # --------------------------------------------------------------------------- #
@@ -107,6 +107,77 @@ def make_default_walls() -> np.ndarray:
     w += rect_walls(3.0, 0.5, 3.4, 0.9)
     return np.array(w, dtype=float)
  
+def min_dist_to_walls(p, walls: np.ndarray) -> float:
+    """Kleinste afstand van punt p tot een van de muursegmenten."""
+    ax, ay, bx, by = walls[:, 0], walls[:, 1], walls[:, 2], walls[:, 3]
+    ex, ey = bx - ax, by - ay
+    L2 = np.maximum(ex * ex + ey * ey, 1e-12)
+    t = np.clip(((p[0] - ax) * ex + (p[1] - ay) * ey) / L2, 0.0, 1.0)
+    return float(np.min(np.hypot(p[0] - (ax + t * ex), p[1] - (ay + t * ey))))
+
+
+def seg_seg_dist(s1, s2) -> float:
+    """Kleinste afstand tussen twee segmenten (0 bij kruisen of raken)."""
+    def ccw(a, b, c):
+        return (c[1] - a[1]) * (b[0] - a[0]) - (b[1] - a[1]) * (c[0] - a[0])
+    a, b, c, d = s1[:2], s1[2:], s2[:2], s2[2:]
+    if ccw(a, b, c) * ccw(a, b, d) < 0 and ccw(c, d, a) * ccw(c, d, b) < 0:
+        return 0.0
+    seg1 = np.array([s1], dtype=float)
+    seg2 = np.array([s2], dtype=float)
+    return min(min_dist_to_walls(c, seg1), min_dist_to_walls(d, seg1),
+               min_dist_to_walls(a, seg2), min_dist_to_walls(b, seg2))
+
+
+def groups_ok(kind_a, segs_a, kind_b, segs_b, gap) -> bool:
+    """True als alle segmenten van twee obstakels minstens 'gap' uit elkaar liggen.
+    Uitzondering: een tussenmuur mag de buitenmuur raken (daar zit hij aan vast)."""
+    for sa in segs_a:
+        for sb in segs_b:
+            d = seg_seg_dist(sa, sb)
+            if d >= gap:
+                continue
+            if d < 1e-9 and {kind_a, kind_b} == {"outer", "stub"}:
+                continue
+            return False
+    return True
+
+
+def make_random_walls(rng, arena=(4.0, 3.0), min_gap=0.25) -> np.ndarray:
+    """Willekeurige arena. Elke doorgang is minstens 'min_gap' breed."""
+    W, H = arena
+    groups = [("outer", rect_walls(0.0, 0.0, W, H))]
+
+    def try_add(kind, segs):
+        if all(groups_ok(kind, segs, k, g, min_gap) for k, g in groups):
+            groups.append((kind, segs))
+            return True
+        return False
+
+    # tussenmuren die vanaf een buitenmuur naar binnen steken
+    for _ in range(int(rng.integers(2, 5))):
+        for _try in range(30):
+            length = rng.uniform(0.6, 1.8)
+            if rng.random() < 0.5:                       # verticaal
+                x = rng.uniform(0.5, W - 0.5)
+                seg = (x, 0, x, length) if rng.random() < 0.5 else (x, H, x, H - length)
+            else:                                        # horizontaal
+                y = rng.uniform(0.5, H - 0.5)
+                seg = (0, y, length, y) if rng.random() < 0.5 else (W, y, W - length, y)
+            if try_add("stub", [seg]):
+                break
+
+    # losse blokken
+    for _ in range(int(rng.integers(0, 4))):
+        for _try in range(30):
+            bw, bh = rng.uniform(0.2, 0.5, size=2)
+            x0 = rng.uniform(min_gap, W - min_gap - bw)
+            y0 = rng.uniform(min_gap, H - min_gap - bh)
+            if try_add("block", rect_walls(x0, y0, x0 + bw, y0 + bh)):
+                break
+
+    return np.array([s for _, g in groups for s in g], dtype=float)
+
  
 # --------------------------------------------------------------------------- #
 # De auto
@@ -173,13 +244,14 @@ class Car:
 # --------------------------------------------------------------------------- #
 class CarEnv:
     # actie-id: (gas, sturen)
-    DISCRETE_ACTIONS = {0: (0, 0), 1: (1, 0), 2: (1, -1), 3: (1, 1),
-                        4: (0, -1), 5: (0, 1), 6: (-1, 0)}
+    DISCRETE_ACTIONS = {0: (1, 0), 1: (1, -1), 2: (1, 1),
+                        3: (0, -1), 4: (0, 1), 5: (-1, 0)}
     PHYSICS_DT = 0.01
  
     def __init__(self, config: CarConfig | None = None, walls=None,
-                 start_pose=(0.5, 0.5, 0.0), randomize_start=False,
-                 dt=0.05, max_steps=2000, terminate_on_collision=True, seed=None):
+                start_pose=(0.5, 0.5, 0.0), randomize_start=False,
+                dt=0.05, max_steps=600, terminate_on_collision=True, seed=None,
+                random_walls=False, arena=(4.0, 3.0)):          # <-- nieuw
         self.cfg = config or CarConfig()
         self.car = Car(self.cfg)
         self.walls = np.asarray(walls if walls is not None else make_default_walls(), dtype=float)
@@ -197,22 +269,33 @@ class CarEnv:
         self.last_hits = []
         self.renderer = None
         self.window_closed = False
+        self.last_steer = 0.0  
+        self.last_throttle = 0.0
+        self.random_walls = random_walls                          # <-- nieuw
+        self.arena = arena                                        # <-- nieuw
  
     # ---- API ---------------------------------------------------------------
-    def reset(self, seed=None):
-        if seed is not None:
-            self.rng = np.random.default_rng(seed)
+    def _place_car(self) -> bool:
+        """Zet de auto neer en geef True als de startplek vrij is."""
         if self.randomize_start:
             lo = self.walls[:, :2].min(axis=0) + 0.25
             hi = self.walls[:, :2].max(axis=0) - 0.25
-            for _ in range(1000):
-                x, y = self.rng.uniform(lo, hi)
-                h = self.rng.uniform(-math.pi, math.pi)
-                self.car.set_pose(x, y, h)
-                if not polygon_hits_walls(self.car.corners(), self.walls):
-                    break
+            x, y = self.rng.uniform(lo, hi)
+            h = self.rng.uniform(-math.pi, math.pi)
+            self.car.set_pose(x, y, h)
         else:
             self.car.set_pose(*self.start_pose)
+        return (not polygon_hits_walls(self.car.corners(), self.walls)
+                and min_dist_to_walls((self.car.x, self.car.y), self.walls) > 0.25)
+
+    def reset(self, seed=None):
+        if seed is not None:
+            self.rng = np.random.default_rng(seed)
+        for _ in range(500):
+            if self.random_walls:
+                self.walls = make_random_walls(self.rng, self.arena)
+            if self._place_car():
+                break
         self.steps = 0
         self.last_collided = False
         if self.renderer:
@@ -225,6 +308,9 @@ class CarEnv:
             throttle, steer = self.DISCRETE_ACTIONS[int(action)]
         else:
             throttle, steer = float(action[0]), float(action[1])
+
+        self.last_steer = steer 
+        self.last_throttle = throttle
  
         n_sub = max(1, math.ceil(self.dt / self.PHYSICS_DT - 1e-9))
         h = self.dt / n_sub
@@ -244,6 +330,7 @@ class CarEnv:
         reward = self.compute_reward(collided)
         terminated = collided and self.terminate_on_collision
         truncated = self.steps >= self.max_steps
+
         return obs, reward, terminated, truncated, self._info()
  
     def compute_reward(self, collided: bool) -> float:
@@ -256,6 +343,13 @@ class CarEnv:
             r -= 0.05 * (0.1 - min_d) * 10
         # beloon recht vooruit rijden licht
         r += 0.01 * self.last_dist[1] / self.cfg.sensor_max_range
+        # minpunten voor bochten
+        r -= 0.005 * abs(self.last_steer)
+        #minpunten voor achteruit
+        if self.last_throttle<0:
+            r += 0.01 * self.last_throttle
+        
+
         return r
     # ---- intern ------------------------------------------------------------
     def _sense(self):
@@ -479,8 +573,8 @@ if __name__ == "__main__":
     args = ap.parse_args()
     if args.demo:
         from agent import PytorchAgent          # <-- hier
-        agent = PytorchAgent("models/best.pt", epsilon=0.0)
-        run_agent(agent, episodes=5, max_steps=2000, fps=120)
+        agent = PytorchAgent("models/car_agent_ep0204_r5.31.pt", epsilon=0.0)
+        run_agent(agent, episodes=5, max_steps=2000, fps=240, random_walls=True)
     else:
         play_human()
  
