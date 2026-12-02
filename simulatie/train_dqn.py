@@ -102,7 +102,7 @@ def save_record(qnet, n_obs, n_actions, episode, reward, tag):
 # Training
 # --------------------------------------------------------------------------- #
 def train(
-    episodes=1500,
+    episodes=1000000,
     gamma=0.99,
     lr=1e-3,
     batch_size=64,

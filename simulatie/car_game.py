@@ -272,7 +272,7 @@ class CarEnv:
         self.last_steer = 0.0  
         self.last_throttle = 0.0
         self.random_walls = random_walls                          # <-- nieuw
-        self.arena = arena                                        # <-- nieuw
+        self.arena = arena      
  
     # ---- API ---------------------------------------------------------------
     def _place_car(self) -> bool:
@@ -309,8 +309,7 @@ class CarEnv:
         else:
             throttle, steer = float(action[0]), float(action[1])
 
-        self.last_steer = steer 
-        self.last_throttle = throttle
+        self.last_throttle, self.last_steer = throttle, steer
  
         n_sub = max(1, math.ceil(self.dt / self.PHYSICS_DT - 1e-9))
         h = self.dt / n_sub
@@ -348,9 +347,8 @@ class CarEnv:
         #minpunten voor achteruit
         if self.last_throttle<0:
             r += 0.01 * self.last_throttle
-        
-
         return r
+    
     # ---- intern ------------------------------------------------------------
     def _sense(self):
         cfg = self.cfg
@@ -569,12 +567,12 @@ def run_agent(agent, episodes=5, render=True, fps=20, **env_kwargs):
  
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--demo", action="store_true")
+    ap.add_argument("--human", action="store_true")
     args = ap.parse_args()
-    if args.demo:
-        from agent import PytorchAgent          # <-- hier
-        agent = PytorchAgent("models/car_agent_ep0204_r5.31.pt", epsilon=0.0)
-        run_agent(agent, episodes=5, max_steps=2000, fps=240, random_walls=True)
-    else:
+    if args.human:
         play_human()
+    else:
+        from agent import PytorchAgent          # <-- hier
+        agent = PytorchAgent("models/best.pt", epsilon=0.0)
+        run_agent(agent, episodes=5, max_steps=2000, fps=240, random_walls=True)
  
